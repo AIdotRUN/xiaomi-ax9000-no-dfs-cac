@@ -27,7 +27,7 @@
 
 ---
 
-## 二、技术方案与实测踩坑记录（V3 稳定版）
+## 二、技术方案与实测踩坑记录（V4 终极稳定版）
 
 ### 1. 仅针对 `wifi2`（QCN9024）的驱动层精准控制
 本方案**不改低频宽、不锁 80MHz 非 DFS 信道、不降低发射功率**，严格限定仅在 `phy = wifi2`（QCN9024 独立 160MHz 射频）拉起时介入：
@@ -35,17 +35,17 @@
 | 层级 | 指令 / 参数 | 作用说明 |
 | :--- | :--- | :--- |
 | **开机/重载 CAC** | `radartool -n -i wifi2 ignorecac 1` | 将 `wifi2` 的 `ignore_cac` 置为 `0x1`，ACS 选频结束后直接跳过 62s `CAC_START`，立即发射 160MHz 信号 |
-| **禁用 NOL 与 CSA 退避** | `radartool -n -i wifi2 usenol 2` | 关闭 Non-Occupancy List（`Use NOL: no`），并设为 **`No Channel Switch announcement`**（不发 CSA 帧、不跳信道）；在射频 `UP` 与进入 `RUN` 状态 6 秒后双重断言 |
+| **禁用 NOL 与防 `HE80` 降级** | `radartool -n -i wifi2 usenol 0` + `dfstime 0` | **核心突破**：AX9000 的 QSDK 驱动中，`usenol 2` 在副 80MHz 段（52–64）命中雷达时仍会触发 `NOL_START` 并缩回 `11AHE80`；唯有设为 **`usenol 0`（工程无 NOL 模式）+ `dfstime 0`**，即使副 80MHz 段命中雷达脉冲也不会写入 NOL，而是在 ~14ms 内触发 `dfs_testtimer_task: go back to channel` 原地锁死 **`11AHE160`（`4.8039 Gb/s`）** |
 | **NOL 超时兜底** | `radartool -n -i wifi2 setnoltimeout 1` | 将默认 1800 秒的 NOL 封禁超时压缩至 `1` 秒兜底 |
 
 ### 2. 关键踩坑记录（切勿修改 `qca_ol` 全局 `dfs_disable` 或操作 `wifi0`）
 在 AX9000 混合架构（`soc0` 为 IPQ8074 内置 AHB Q6 射频 `wifi0`/`wifi1`，`soc1` 为 PCIe 挂载的 QCN9024 `wifi2`）实测发现：
 * 若向 `qca_ol.ko` 传入全局模块参数 `dfs_disable=1`（导致 `dfs_offload=0`）或对内置非 DFS 射频 `wifi0`（`soc0`）执行 `radartool disable`，IPQ8074 内置 Q6 WCSS 固件会在运行约 **22 分 44 秒（1363 秒）** 后固定触发 `[soc0]: XXX TARGET ASSERTED XXX`（`ol_ath_wifi_ssr`）并引发整机 Kernel Panic 重启。
-* **V3 方案**保持 `qca_ol` 模块参数为原厂 `dfs_disable=0`（维持 `dfs_offload=1`），且完全不触碰 `wifi0`（`soc0`），仅对独立芯片 `wifi2` 设置 `ignorecac 1`、`usenol 2` 与 `setnoltimeout 1`，兼顾满血 160MHz 秒起与长期运行稳定性。
+* **V4 方案**保持 `qca_ol` 模块参数为原厂 `dfs_disable=0`（维持 `dfs_offload=1`），且完全不触碰 `wifi0`（`soc0`），仅对独立芯片 `wifi2` 设置 `ignorecac 1`、`usenol 0`、`dfstime 0` 与 `setnoltimeout 1`，兼顾满血 160MHz 秒起、硬抗副信道雷达脉冲不掉 `HE80` 与长期运行稳定性。
 
 ### 3. 三重持久化与开机自愈架构
 1. **无线主脚本内联（`/overlay` 持久化）**：幂等修补 `/lib/wifi/qcawificfg80211.sh`（固化于 `/overlay/upper/lib/wifi/qcawificfg80211.sh`，原版自动备份至 `/data/qcawificfg80211.sh.orig`），每次冷启动 `S20network` 或手动 `wifi reload_legacy wifi2` 均原生生效。
-2. **UCI 配置显式声明**：写入 `wireless.wifi2.ignorecac='1'`、`usenol='2'`；即使在路由器网页后台或 App 修改 Wi-Fi 设置冲掉自定义字段，脚本缺省值依然保持生效。
+2. **UCI 配置显式声明**：写入 `wireless.wifi2.ignorecac='1'`、`usenol='0'`；即使在路由器网页后台或 App 修改 Wi-Fi 设置冲掉自定义字段，脚本缺省值依然保持生效。
 3. **早于网络的开机自愈（`/data` + `S19firewall`）**：自愈脚本驻留于独立 UBIFS 分区 `/data/disable_dfs_cac.sh`，挂载到 `firewall.disable_dfs_cac`（`S19firewall` 早于 `S20network` 运行）与 `/data/auto_start.sh`。即便系统升级重置了 `/overlay`，开机时也会在 Wi-Fi 启动前自动从 `/rom` 重新打好补丁并通过 `sh -n` 语法校验。
 
 ---
@@ -102,7 +102,6 @@ wl2     get_cac_state:0
 
 Radar;
 Use NOL: no
-No Channel Switch announcement
 ```
 
 ---

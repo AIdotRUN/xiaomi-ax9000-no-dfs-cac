@@ -31,7 +31,7 @@ uci -q delete wireless.wifi0.ignorecac || true
 uci -q delete wireless.wifi0.usenol || true
 uci -q delete wireless.wifi0.dfs_detect_disable || true
 uci set wireless.wifi2.ignorecac='1'
-uci set wireless.wifi2.usenol='2'
+uci set wireless.wifi2.usenol='0'
 uci commit wireless
 
 echo "[4/5] Registering early-boot self-healing hooks (S19firewall + /data/auto_start.sh) ..."
