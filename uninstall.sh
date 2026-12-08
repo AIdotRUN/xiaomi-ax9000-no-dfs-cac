@@ -20,10 +20,6 @@ uci commit firewall
 if [ -f /data/auto_start.sh ]; then
     sed -i '/disable_dfs_cac\.sh/d' /data/auto_start.sh
 fi
-if [ -f /etc/crontabs/root ]; then
-    sed -i '/disable_dfs_cac\.sh/d' /etc/crontabs/root
-    /etc/init.d/cron reload >/dev/null 2>&1 || true
-fi
 rm -f /data/disable_dfs_cac.sh
 
 echo "[3/4] Restoring runtime kernel DFS parameters ..."
