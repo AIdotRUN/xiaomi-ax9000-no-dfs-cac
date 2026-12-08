@@ -37,6 +37,7 @@
 | **开机/重载 CAC** | `radartool -n -i wifi2 ignorecac 1` | 将 `wifi2` 的 `ignore_cac` 置为 `0x1`，ACS 选频结束后直接跳过 62s `CAC_START`，立即发射 160MHz 信号 |
 | **禁用 NOL 与 CSA 退避** | `radartool -n -i wifi2 usenol 2` | 关闭 Non-Occupancy List（`Use NOL: no`），并设为 **`No Channel Switch announcement`**（不发 CSA 帧、不跳信道）；在射频 `UP` 与进入 `RUN` 状态 6 秒后双重断言 |
 | **NOL 超时兜底** | `radartool -n -i wifi2 setnoltimeout 1` | 将默认 1800 秒的 NOL 封禁超时压缩至 `1` 秒兜底 |
+| **副 80MHz 段频宽无感巡检** | `cfg80211tool wl2 mode 11AHE160` + `chwidth 3` | QCN9024 固件在副 80MHz 段（52–64）硬卸载命中脉冲时可能先缩至 `HE80`；由于 NOL 1 秒即过期，`--guard` 巡检会在不断连终端的前提下原地无感切回 `11AHE160`（`4.8039 Gb/s`） |
 
 ### 2. 关键踩坑记录（切勿修改 `qca_ol` 全局 `dfs_disable` 或操作 `wifi0`）
 在 AX9000 混合架构（`soc0` 为 IPQ8074 内置 AHB Q6 射频 `wifi0`/`wifi1`，`soc1` 为 PCIe 挂载的 QCN9024 `wifi2`）实测发现：
