@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-click installer for Xiaomi AX9000 DFS CAC & Runtime Radar Backoff Remover
+# One-click installer for Xiaomi AX9000 DFS CAC & Runtime NOL/CSA Backoff Remover (V3)
 set -e
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -25,10 +25,13 @@ chmod +x "$DEST_SCRIPT"
 "$DEST_SCRIPT"
 sh -n /lib/wifi/qcawificfg80211.sh
 
-echo "[3/5] Writing UCI wireless parameters for wifi2 (5G 160MHz radio) ..."
+echo "[3/5] Writing UCI wireless parameters strictly for wifi2 (QCN9024 160MHz radio) ..."
+uci -q delete wireless.wifi2.dfs_detect_disable || true
+uci -q delete wireless.wifi0.ignorecac || true
+uci -q delete wireless.wifi0.usenol || true
+uci -q delete wireless.wifi0.dfs_detect_disable || true
 uci set wireless.wifi2.ignorecac='1'
 uci set wireless.wifi2.usenol='2'
-uci set wireless.wifi2.dfs_detect_disable='1'
 uci commit wireless
 
 echo "[4/5] Registering early-boot self-healing hooks (S19firewall + /data/auto_start.sh) ..."
@@ -51,4 +54,4 @@ sync
 echo "[5/5] Reloading wifi2 in background (HUP-safe) ..."
 ( trap '' HUP; sleep 1; /sbin/wifi reload_legacy wifi2 >/dev/null 2>&1 ) >/dev/null 2>&1 </dev/null &
 
-echo "[OK] Installed! Wait ~7 seconds for wifi2 (160MHz) to finish ACS without CAC wait."
+echo "[OK] Installed V3! Wait ~7 seconds for wifi2 (160MHz) to finish ACS without CAC wait."
