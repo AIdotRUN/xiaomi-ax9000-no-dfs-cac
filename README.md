@@ -1,61 +1,62 @@
 # xiaomi-ax9000-no-dfs-cac
 
-针对已开启 SSH / Root 的 **小米路由器 AX9000**（原厂 QSDK / OpenWrt 18.06 固件，IPQ8074 + QCN9024），在不牺牲 **4×4 160MHz（4804 Mbps）** 满血无线速率的前提下，从高通无线驱动底层直接去除：
+针对已开启 SSH / Root 的 **小米路由器 AX9000**（原厂 QSDK / OpenWrt 18.06 固件，IPQ8074 + QCN9024），在不牺牲 **4×4 160MHz（`11AHE160` / 4804 Mbps）** 满血无线速率的前提下，从高通无线驱动与监管域底层彻底去除：
 
-1. **开机 / 重载 Wi-Fi 时的 DFS CAC 静默等待**（原厂固定阻塞 60s+，实测去除后仅需 ~7s 即可发出 160MHz 信号）；
-2. **运行期 NOL / CSA 信道频宽退避逻辑**（防止误触发雷达退避导致 160MHz 掉回 80MHz 或跳信道）。
+1. **开机 / 重载 Wi-Fi 时的 DFS CAC 静默等待**（原厂固定阻塞 62s+，实测去除后 ~3.3s ACS 选频结束即刻广播 160MHz 信号，全程零 `CAC_START`）；
+2. **运行期雷达退避降频与同信道 CSA 重置死循环**（彻底消除 `11AHE160` 掉回 `11AHE80`，并从根源上免疫 `RADAR_DETECT` -> `Beginning CSA` 导致的无线转发停滞与 TCP/远程桌面断流）。
 
 ---
 
-## 一、背景与根因分析
+## 一、背景与深度根因分析
 
-小米 AX9000 的 5G 电竞频段由独立 PCIe 芯片 **QCN9024**（接口名 `wifi2` / `wl2`）负责，支持 `4×4 11AHE160`（物理协商速率 **4.8039 Gb/s**）。
+小米 AX9000 的 5G 电竞频段由独立 PCIe 芯片 **QCN9024**（接口名 `wifi2` / `wl2`，硬件滤波覆盖 `5180–5320 MHz`）负责，支持 `4×4 11AHE160`（物理协商速率 **4.8039 Gb/s**）。
 
-在 `CN` 国家码下，5G 低频段唯一可用的连续 160MHz 信道块横跨 **36–64 信道**（主信道通常落在 36–48，中心信道 50 / `5250 MHz`），其高半段必然覆盖 **52–64（5260–5320 MHz）DFS 雷达信道**。
+在默认 `CN` 国家码（`Regdomain = 87` / `0x57`，`dfsdomain = 4`）下，5G 低频段唯一可用的连续 160MHz 信道块横跨 **36–64 信道**（中心信道 50 / `5250 MHz`），其副 80MHz 段必然覆盖 **52–64（5260–5320 MHz）DFS 雷达信道**：
 
-通过分析原厂内核日志（`dmesg`）与 `/lib/wifi/qcawificfg80211.sh` 启动链路可见：
-* **开机等待久**：每次开机或无线重载时，`wl2` 的 ACS 自动选频仅耗时约 **2.5 秒**，随后立即进入 `dfs CAC_START` 静默监听期，强制等待 **62.1 秒**后才开始广播 SSID：
+* **痛点 1：开机 / 重载固定阻塞 62 秒**  
+  每次开机或无线重载时，`wl2` 的 ACS 自动选频仅耗时约 **2.5~3.3 秒**，随后立即进入 `dfs CAC_START` 静默监听期，强制等待 **62.1 秒**后才开始广播 SSID：
   ```text
   [   17.004] ieee80211_autoselect_infra_bss_channel: ACS started
   [   19.533] vap-0(wl2): ACS result PCH 40 freq 5200, SCH 44 freq 5220, hw_mode 2 chwidth 160, vht_seg0 50 freq 5250
   [   19.617] ieee80211_dfs_deliver_event: dfs CAC_START event delivered on chan freq 5180..5320.
   [   81.643] dfs_process_cac_completion: cac expired, chan 5200
-  [   81.644] ieee80211_dfs_deliver_event: dfs CAC_COMPLETED event delivered on chan freq 5180..5320.
   ```
-* **运行期掉频宽**：运行过程中一旦射频环境出现干扰导致 DFS 误报，驱动会将 52–64 子信道拉入 **NOL（Non-Occupancy List，默认封禁 1800 秒）** 并下发 **CSA（Channel Switch Announcement）**，将 `11AHE160`（4804 Mbps）降级为 `11AHE80`（2402 Mbps）。
-* **常见误区**：若仅在 `/etc/rc.local`（`S95done`）中执行 `radartool`，由于网络与无线服务在 `S20network` 阶段早已启动并阻塞在 CAC 流程中，开机加速完全不会生效。
+* **痛点 2：运行期雷达误报导致降级 `HE80`（默认 `usenol=1/2`）**  
+  运行过程中一旦周边环境出现 `5250–5320 MHz` 脉冲干扰触发 `RADAR_DETECT`，驱动会将 52–64 子信道拉入 **NOL（Non-Occupancy List，默认封禁 1800 秒）** 并下发 CSA，将 `11AHE160`（4804 Mbps）永久降级为 `11AHE80`（2402 Mbps）。
+* **痛点 3：仅设 `usenol=0` 在高频干扰环境下会引发同信道 CSA 停滞循环**  
+  若仅通过 `radartool -n -i wifi2 usenol 0` + `dfstime 0` 禁用 NOL 黑名单，虽然能锁住 `11AHE160` 不降频，但 QCN9024 硬件底层的雷达检测仍在工作：每次环境脉冲触发 `RADAR_DETECT` 时，驱动仍会执行 `dfs_testtimer_task: go back to channel` -> `Beginning CSA to channel <N>` 重置当前 VAP 信道，导致无线数据面每次停滞约 **10 秒**，在密集干扰环境下会造成长连接（如 SSH、远程桌面、实时语音/游戏 TCP 连接）超时重连。
 
 ---
 
-## 二、技术方案与实测踩坑记录（V4 终极稳定版）
+## 二、技术方案与实测演进记录（V5 终极无感版）
 
-### 1. 仅针对 `wifi2`（QCN9024）的驱动层精准控制
-本方案**不改低频宽、不锁 80MHz 非 DFS 信道、不降低发射功率**，严格限定仅在 `phy = wifi2`（QCN9024 独立 160MHz 射频）拉起时介入：
+### 1. 仅针对 `wifi2`（QCN9024）的监管域根源免疫 + 纵深兜底
+V5 方案**不改低频宽、不触碰其它射频（`wifi0` / `wifi1` 保持原厂 `CN`）、不修改内核全局模块参数**，仅在 `phy = wifi2`（QCN9024 独立 160MHz 射频）初始化时精准介入：
 
 | 层级 | 指令 / 参数 | 作用说明 |
 | :--- | :--- | :--- |
-| **开机/重载 CAC** | `radartool -n -i wifi2 ignorecac 1` | 将 `wifi2` 的 `ignore_cac` 置为 `0x1`，ACS 选频结束后直接跳过 62s `CAC_START`，立即发射 160MHz 信号 |
-| **禁用 NOL 与防 `HE80` 降级** | `radartool -n -i wifi2 usenol 0` + `dfstime 0` | **核心突破**：AX9000 的 QSDK 驱动中，`usenol 2` 在副 80MHz 段（52–64）命中雷达时仍会触发 `NOL_START` 并缩回 `11AHE80`；唯有设为 **`usenol 0`（工程无 NOL 模式）+ `dfstime 0`**，即使副 80MHz 段命中雷达脉冲也不会写入 NOL，而是在 ~14ms 内触发 `dfs_testtimer_task: go back to channel` 原地锁死 **`11AHE160`（`4.8039 Gb/s`）** |
-| **NOL 超时兜底** | `radartool -n -i wifi2 setnoltimeout 1` | 将默认 1800 秒的 NOL 封禁超时压缩至 `1` 秒兜底 |
+| **监管域根源去 DFS（核心突破）** | `cfg80211tool wifi2 setRegdomain 89` | 将 `wifi2` 单独切换至高通 `reg_db` 中的 `APL` 无 DFS 监管域 **`89`（`0x59`）**：**36–64 全部 8 个信道完整开放 `VHT160` / `11AHE160`（`4.8039 Gb/s`）**，且 **`get_dfsdomain` 直接变为 `0`（非 DFS 域）**。开机/重载零 `CAC_START`，运行期彻底关闭 DFS 雷达事件响应——实测即使使用 `radartool -n -i wifi2 bangradar` 强制注入雷达脉冲，内核零 `RADAR_DETECT`、零 `Beginning CSA`，200ms 连续 Ping **丢包率 0.0%** |
+| **开机 CAC 兜底** | `radartool -n -i wifi2 ignorecac 1` | 双重保险：即使后续有人手动覆盖了 `regdomain`，依然跳过 62s `CAC_START` |
+| **防 `HE80` 降级兜底** | `radartool -n -i wifi2 usenol 0` + `dfstime 0` + `setnoltimeout 1` | 双重保险：禁用 NOL 信道封禁并将超时压缩至 1s，杜绝任何情况下回落至 `11AHE80` |
 
-### 2. 关键踩坑记录（切勿修改 `qca_ol` 全局 `dfs_disable` 或操作 `wifi0`）
-在 AX9000 混合架构（`soc0` 为 IPQ8074 内置 AHB Q6 射频 `wifi0`/`wifi1`，`soc1` 为 PCIe 挂载的 QCN9024 `wifi2`）实测发现：
-* 若向 `qca_ol.ko` 传入全局模块参数 `dfs_disable=1`（导致 `dfs_offload=0`）或对内置非 DFS 射频 `wifi0`（`soc0`）执行 `radartool disable`，IPQ8074 内置 Q6 WCSS 固件会在运行约 **22 分 44 秒（1363 秒）** 后固定触发 `[soc0]: XXX TARGET ASSERTED XXX`（`ol_ath_wifi_ssr`）并引发整机 Kernel Panic 重启。
-* **V4 方案**保持 `qca_ol` 模块参数为原厂 `dfs_disable=0`（维持 `dfs_offload=1`），且完全不触碰 `wifi0`（`soc0`），仅对独立芯片 `wifi2` 设置 `ignorecac 1`、`usenol 0`、`dfstime 0` 与 `setnoltimeout 1`，兼顾满血 160MHz 秒起、硬抗副信道雷达脉冲不掉 `HE80` 与长期运行稳定性。
+### 2. 关键踩坑警示（切勿修改 `qca_ol` 全局 `dfs_disable` 或操作 `wifi0`）
+在 AX9000 混合 SoC 架构（`soc0` 为 IPQ8074 内置 AHB Q6 射频 `wifi0`/`wifi1`，`soc1` 为 PCIe 挂载的 QCN9024 `wifi2`）实测证实：
+* 若向 `qca_ol.ko` 传入全局模块参数 `dfs_disable=1`（导致 `dfs_offload=0`）或对内置射频 `wifi0`（`soc0`）操作 `radartool disable`，IPQ8074 内置 Q6 WCSS 固件会在运行约 **22 分 44 秒（1363 秒）** 后固定触发 `[soc0]: XXX TARGET ASSERTED XXX`（`ol_ath_wifi_ssr`）并导致整机 Kernel Panic 重启。
+* **V5 方案**强制保持 `qca_ol` 模块参数为原厂 `dfs_disable=0`（维持 `dfs_offload=1`），且完全不触碰 `wifi0` / `wifi1`（`soc0`），仅利用原厂 `/lib/wifi/qcawificfg80211.sh` 原生支持的 per-radio `setRegdomain` 接口将独立芯片 `wifi2` 设为 `regdomain=89`（`dfsdomain=0`），同时实现 **满血 160MHz 秒起**、**彻底免疫运行期雷达 CSA 停滞** 与 **整机长期稳定运行**。
 
 ### 3. 三重持久化与开机自愈架构
-1. **无线主脚本内联（`/overlay` 持久化）**：幂等修补 `/lib/wifi/qcawificfg80211.sh`（固化于 `/overlay/upper/lib/wifi/qcawificfg80211.sh`，原版自动备份至 `/data/qcawificfg80211.sh.orig`），每次冷启动 `S20network` 或手动 `wifi reload_legacy wifi2` 均原生生效。
-2. **UCI 配置显式声明**：写入 `wireless.wifi2.ignorecac='1'`、`usenol='0'`；即使在路由器网页后台或 App 修改 Wi-Fi 设置冲掉自定义字段，脚本缺省值依然保持生效。
-3. **早于网络的开机自愈（`/data` + `S19firewall`）**：自愈脚本驻留于独立 UBIFS 分区 `/data/disable_dfs_cac.sh`，挂载到 `firewall.disable_dfs_cac`（`S19firewall` 早于 `S20network` 运行）与 `/data/auto_start.sh`。即便系统升级重置了 `/overlay`，开机时也会在 Wi-Fi 启动前自动从 `/rom` 重新打好补丁并通过 `sh -n` 语法校验。
+1. **无线主脚本内联（`/overlay` 持久化）**：幂等修补 `/lib/wifi/qcawificfg80211.sh`（始终基于纯净 `/rom/lib/wifi/qcawificfg80211.sh` 生成并自动升级旧版补丁，原版备份于 `/data/qcawificfg80211.sh.orig`），为 `wifi2` 提供默认 `regdomain=89`、`ignorecac=1`、`usenol=0`；即使在米家 App 或网页后台修改 Wi-Fi 设置冲掉自定义 UCI 字段，脚本默认参数依然生效。
+2. **UCI 配置显式声明**：写入 `wireless.wifi2.regdomain='89'`、`ignorecac='1'`、`usenol='0'`。
+3. **早于网络的开机自愈（`/data` + `S19firewall`）**：自愈脚本驻留于独立 UBIFS 分区 `/data/disable_dfs_cac.sh`，挂载至 `firewall.disable_dfs_cac`（`S19firewall` 早于 `S20network` 运行）与 `/data/auto_start.sh`。即便系统升级重置了 `/overlay`，开机时也会在 Wi-Fi 启动前自动从 `/rom` 重新打好补丁并通过 `sh -n` 语法校验。
 
 ---
 
 ## 三、安装与使用
 
-> **前置条件**：小米 AX9000 已获取开启永久或临时 Root SSH 权限（原厂固件架构 `ipq807x_64`）。  
+> **前置条件**：小米 AX9000 已开启 Root SSH 权限（原厂固件架构 `ipq807x_64`）。  
 > **合规提示**：DFS 机制用于规避气象与航空雷达同频干扰。请确认使用环境远离机场、气象雷达站等敏感区域，并在遵守当地无线电管理法规的前提下仅用于室内技术研究。
 
-### 一键安装
+### 一键安装（或从旧版平滑升级至 V5）
 
 将本仓库文件上传至路由器 `/tmp/ax9000-dfs` 并执行 `install.sh`：
 
@@ -66,49 +67,46 @@ cat scripts/disable_dfs_cac.sh | ssh -p 22 root@192.168.31.1 "cat > /tmp/ax9000-
 cat install.sh | ssh -p 22 root@192.168.31.1 "cat > /tmp/ax9000-dfs/install.sh && sh /tmp/ax9000-dfs/install.sh"
 ```
 
-> 注：若此前曾手动将 `/sys/module/qca_ol/parameters/dfs_disable` 置为 `1`，安装 V3 后建议执行一次 `reboot` 重启路由器以让 `qca_ol.ko` 按原厂 `dfs_offload=1` 重新加载（切勿使用原厂 `/sbin/wifi load`，小米固件该子命令卸载无线模块后不会自动重新扫描拉起 VAP）。
-
 ### 状态核验
 
 SSH 登录路由器后执行以下命令核验：
 
 ```bash
-# 1. 查看 5G 电竞频段 (wl2) 协商速率与 160MHz 模式
+# 1. 查看 5G 电竞频段 (wl2) 协商速率、160MHz 模式及无 DFS 域状态
 iwconfig wl2
 cfg80211tool wl2 get_mode
 cfg80211tool wl2 get_chwidth
-cfg80211tool wl2 get_cac_state
+cfg80211tool wifi2 getRegdomain
+cfg80211tool wl2 get_dfsdomain
 
-# 2. 确认 qca_ol dfs_disable 保持原厂 0 且 wifi2 已关闭 NOL / CSA
+# 2. 确认 qca_ol dfs_disable 保持原厂 0
 cat /sys/module/qca_ol/parameters/dfs_disable
-radartool -n -i wifi2
 
-# 3. 查看内核 DFS 日志
-dmesg | grep -i -E 'dfs|cac|acs' | tail -n 20
+# 3. 压测验证：强制模拟雷达脉冲注入，确认 dmesg 零 RADAR_DETECT 且零 Beginning CSA
+radartool -n -i wifi2 bangradar
+dmesg | grep -i -E 'RADAR_DETECT|Beginning CSA' | tail -n 5
 ```
 
 **预期正常输出示例（已脱敏）：**
 
 ```text
 wl2       IEEE 802.11axa  ESSID:"Xiaomi_5G_Game"
-          Mode:Master  Frequency:5.2 GHz  Access Point: AA:BB:CC:DD:EE:01
-          Bit Rate:4.8039 Gb/s   Tx-Power=30 dBm
+          Mode:Master  Frequency:5.24 GHz  Access Point: AA:BB:CC:DD:EE:01
+          Bit Rate:4.8039 Gb/s   Tx-Power=23 dBm
 
 wl2     get_mode:11AHE160
 wl2     get_chwidth:3
-wl2     get_cac_state:0
+wifi2   getRegdomain:89
+wl2     get_dfsdomain:0
 
 /sys/module/qca_ol/parameters/dfs_disable -> 0
-
-Radar;
-Use NOL: no
 ```
 
 ---
 
 ## 四、一键卸载与恢复原厂
 
-如需恢复原厂默认 DFS CAC 与雷达退避逻辑，执行 `uninstall.sh` 即可无损回滚：
+如需恢复原厂默认 `CN` 监管域、DFS CAC 与雷达退避逻辑，执行 `uninstall.sh` 即可无损回滚：
 
 ```bash
 cat uninstall.sh | ssh -p 22 root@192.168.31.1 "cat > /tmp/uninstall_dfs.sh && sh /tmp/uninstall_dfs.sh"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-click installer for Xiaomi AX9000 DFS CAC & Runtime NOL/CSA Backoff Remover (V3)
+# One-click installer for Xiaomi AX9000 DFS CAC & Runtime Radar/CSA Remover (V5)
 set -e
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -19,7 +19,7 @@ fi
 echo "[1/5] Backing up original qcawificfg80211.sh to /data/qcawificfg80211.sh.orig ..."
 [ -f /data/qcawificfg80211.sh.orig ] || cp -a /rom/lib/wifi/qcawificfg80211.sh /data/qcawificfg80211.sh.orig
 
-echo "[2/5] Installing $DEST_SCRIPT and patching /lib/wifi/qcawificfg80211.sh ..."
+echo "[2/5] Installing $DEST_SCRIPT and patching /lib/wifi/qcawificfg80211.sh (V5) ..."
 cp "$SRC_SCRIPT" "$DEST_SCRIPT"
 chmod +x "$DEST_SCRIPT"
 "$DEST_SCRIPT"
@@ -27,9 +27,11 @@ sh -n /lib/wifi/qcawificfg80211.sh
 
 echo "[3/5] Writing UCI wireless parameters strictly for wifi2 (QCN9024 160MHz radio) ..."
 uci -q delete wireless.wifi2.dfs_detect_disable || true
+uci -q delete wireless.wifi0.regdomain || true
 uci -q delete wireless.wifi0.ignorecac || true
 uci -q delete wireless.wifi0.usenol || true
 uci -q delete wireless.wifi0.dfs_detect_disable || true
+uci set wireless.wifi2.regdomain='89'
 uci set wireless.wifi2.ignorecac='1'
 uci set wireless.wifi2.usenol='0'
 uci commit wireless
@@ -54,4 +56,4 @@ sync
 echo "[5/5] Reloading wifi2 in background (HUP-safe) ..."
 ( trap '' HUP; sleep 1; /sbin/wifi reload_legacy wifi2 >/dev/null 2>&1 ) >/dev/null 2>&1 </dev/null &
 
-echo "[OK] Installed V3! Wait ~7 seconds for wifi2 (160MHz) to finish ACS without CAC wait."
+echo "[OK] Installed V5! Wait ~6 seconds for wifi2 (11AHE160, dfsdomain=0) to come up with zero CAC and zero runtime CSA."

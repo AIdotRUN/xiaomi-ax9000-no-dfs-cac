@@ -9,6 +9,7 @@ if [ -f /rom/lib/wifi/qcawificfg80211.sh ]; then
 fi
 
 echo "[2/4] Cleaning up UCI wireless & firewall hooks ..."
+uci -q delete wireless.wifi2.regdomain || true
 uci -q delete wireless.wifi2.ignorecac || true
 uci -q delete wireless.wifi2.usenol || true
 uci -q delete wireless.wifi2.dfs_detect_disable || true
@@ -42,7 +43,7 @@ fi
 
 sync
 
-echo "[4/4] Reloading wifi2 in background (note: stock 60s+ DFS CAC wait will resume) ..."
+echo "[4/4] Reloading wifi2 in background (note: stock CN regdomain & 60s+ DFS CAC wait will resume) ..."
 ( trap '' HUP; sleep 1; /sbin/wifi reload_legacy wifi2 >/dev/null 2>&1 ) >/dev/null 2>&1 </dev/null &
 
 echo "[OK] Restored stock DFS CAC configuration."
