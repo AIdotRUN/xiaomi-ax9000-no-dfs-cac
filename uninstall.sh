@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-click uninstaller / rollback to stock DFS CAC & radar avoidance behavior
+# One-click uninstaller / rollback to stock DFS CAC, radar avoidance & 802.11d Country IE behavior
 set -e
 
 echo "[1/4] Restoring original /lib/wifi/qcawificfg80211.sh from /rom ..."
@@ -13,6 +13,15 @@ uci -q delete wireless.wifi2.regdomain || true
 uci -q delete wireless.wifi2.ignorecac || true
 uci -q delete wireless.wifi2.usenol || true
 uci -q delete wireless.wifi2.dfs_detect_disable || true
+
+idx=0
+while uci -q get "wireless.@wifi-iface[$idx]" >/dev/null 2>&1; do
+    if [ "$(uci -q get "wireless.@wifi-iface[$idx].device")" = "wifi2" ]; then
+        uci -q delete "wireless.@wifi-iface[$idx].countryie" || true
+        uci -q delete "wireless.@wifi-iface[$idx].vap_contryie" || true
+    fi
+    idx=$((idx + 1))
+done
 uci commit wireless
 
 uci -q delete firewall.disable_dfs_cac || true
